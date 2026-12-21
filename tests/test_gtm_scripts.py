@@ -251,6 +251,61 @@ class TestHelperScripts(unittest.TestCase):
             self.assertEqual(top_data["returned"], 1)
             self.assertEqual(top_data["accounts"][0]["domain"], "betasaas.io")
 
+    def test_export_top_empty_universe(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            csv_path = Path(tmp) / "accounts.csv"
+            for content in ("", "account_name,domain,icp_score\n"):
+                with self.subTest(content=content):
+                    csv_path.write_text(content, encoding="utf-8")
+                    result = run_script("company_universe.py", "export-top", "--file", str(csv_path))
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    data = json.loads(result.stdout)
+                    for field in ("total_accounts", "matched_accounts", "returned"):
+                        self.assertEqual(data[field], 0)
+                    self.assertEqual(data["accounts"], [])
+
+    def test_phase_two_requires_a_researched_account(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace = Path(tmp)
+            hooks = workspace / "02-creative/hook-cram-session.md"
+            accounts = workspace / "04-engineering/company-universe.csv"
+            hooks.parent.mkdir()
+            accounts.parent.mkdir()
+            hooks.write_text("Ready for review", encoding="utf-8")
+            args = ("validate_gate.py", "--workspace", tmp, "--phase", "2")
+            header = "account_name,domain\n"
+            accounts.write_text(header + "  \n", encoding="utf-8")
+            blocked = run_script(*args)
+            self.assertEqual(blocked.returncode, 1, blocked.stderr)
+            report = json.loads(blocked.stdout)
+            self.assertFalse(report["passed"])
+            self.assertEqual(len(report["issues"]), 1)
+            self.assertIn(accounts.name, report["issues"][0])
+
+            accounts.write_text(header + "Acme,acme.example\n", encoding="utf-8")
+            ready = run_script(*args)
+            self.assertEqual(ready.returncode, 0, ready.stderr)
+            self.assertTrue(json.loads(ready.stdout)["passed"])
+
+    def test_rejects_unsupported_phases(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            for phase in ("0", "4"):
+                with self.subTest(phase=phase):
+                    result = run_script("validate_gate.py", "--workspace", tmp, "--phase", phase)
+                    self.assertEqual(result.returncode, 2)
+                    self.assertIn("--phase", result.stderr)
+                    self.assertEqual(result.stdout, "")
+
+    def test_pricing_ladder_rejects_malformed_numbers(self) -> None:
+        for price, tiers, option in (("free", "3", "--base-price"), ("100", "1.5", "--tiers")):
+            with self.subTest(option=option):
+                result = run_script(
+                    "unit_economics.py", "pricing-ladder", "--base-price", price, "--tiers", tiers
+                )
+                self.assertEqual(result.returncode, 2)
+                self.assertIn(option, result.stderr)
+                self.assertEqual(result.stdout, "")
+
 
 if __name__ == "__main__":
     unittest.main()
